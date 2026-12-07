@@ -336,6 +336,8 @@ struct Frame {
     Eigen::Vector3d D = Eigen::Vector3d::Zero();     // 探测器中心（模体系）
     Eigen::Vector3d n = Eigen::Vector3d::UnitZ();    // 光束方向（模体系）
     Eigen::Vector3d C = Eigen::Vector3d::Zero();     // 源点（模体系）
+    Eigen::Vector3d u = Eigen::Vector3d::UnitX();    // 平板图像 u 轴（模体系）
+    Eigen::Vector3d v = Eigen::Vector3d::UnitY();    // 平板图像 v 轴（模体系）
 };
 
 struct Group {
@@ -355,6 +357,7 @@ struct Group {
 bool beamFromP(const Eigen::Matrix<double, 3, 4>& P, const Eigen::Vector3d& iso,
                double f, double u0, double v0, double pix,
                Eigen::Vector3d& C, Eigen::Vector3d& D, Eigen::Vector3d& n,
+               Eigen::Vector3d& u, Eigen::Vector3d& v,
                std::string& err) {
     const Eigen::Matrix3d M = P.block<3, 3>(0, 0);
     const Eigen::Vector3d p4 = P.block<3, 1>(0, 3);
@@ -378,8 +381,13 @@ bool beamFromP(const Eigen::Matrix<double, 3, 4>& P, const Eigen::Vector3d& iso,
     Eigen::JacobiSVD<Eigen::Matrix3d> svd(R, Eigen::ComputeFullU | Eigen::ComputeFullV);
     R = svd.matrixU() * svd.matrixV().transpose();
 
+    u = R.row(0).transpose();
+    v = R.row(1).transpose();
     n = R.row(2).transpose();
-    if (n.dot(iso - C) < 0.0) n = -n;
+    if (n.dot(iso - C) < 0.0) {
+        n = -n;
+        v = n.cross(u);
+    }
     if (n.norm() < 1e-12) {
         err = "光束方向退化（零向量）";
         return false;
@@ -638,7 +646,7 @@ bool loadGroup(const std::string& dir, const std::string& name, Group& g,
         f.G.block<3, 1>(0, 3) << r(0), r(1), r(2);
 
         std::string beam_err;
-        if (!beamFromP(P, g.iso, g.f, g.u0, g.v0, g.pix, f.C, f.D, f.n, beam_err)) {
+        if (!beamFromP(P, g.iso, g.f, g.u0, g.v0, g.pix, f.C, f.D, f.n, f.u, f.v, beam_err)) {
             err = name + " 第 " + std::to_string(i) + " 帧：" + beam_err;
             err_en = name + " frame " + std::to_string(i) + ": failed to reconstruct beam geometry from P";
             return false;
@@ -834,6 +842,12 @@ Code Process(const std::string& data_dir, const InputParams& params, Output& out
                     "Parameter random_starts must not be negative.",
                     "多起点个数建议保持默认 12。",
                     "Keep the default random starts 12 unless you have a reason to change it.");
+    }
+    if (params.zero_roll_tol_deg < 0.0 || params.zero_roll_tol_deg >= 90.0) {
+        return fail(Code::InvalidInput, "参数 zero_roll_tol_deg 必须在 [0, 90) 度之间。",
+                    "Parameter zero_roll_tol_deg must be in [0, 90) degrees.",
+                    "默认 5°；只有随动 0° 参考数据缺失时才需要调整。",
+                    "Default is 5 deg; adjust only if zero-roll reference data is missing.");
     }
 
     // ---- 枚举数据组 ----
@@ -1225,18 +1239,65 @@ Code Process(const std::string& data_dir, const InputParams& params, Output& out
     }
 
     // ---- 构造工具坐标系 X ----
-    // 约定：工具 +X 取“法兰 -Y 在光束法平面上的投影”，使其近似平行于随动关闭（roll=0）
-    // 时的平板边缘，并与法兰 Z 轴接近 90°；工具 Y = nf × X。
-    // 该定义只依赖光束方向 nf，不随所选组变化，因此 A/B/C 稳定。
+    // 工具 +X/+Y 由实际平板边缘 u/v 决定；法兰只用于选择 0/90/180/270 象限。
+    // 取“平板边缘最贴近法兰轴”的帧作为随动 0° 参考，平均其 u 方向作为工具 +X；
+    // 再用法兰 -Y 约束象限，保证 +X 靠近法兰 -Y。
     const Eigen::Vector3d y_ref = -Eigen::Vector3d::UnitY();
-    Eigen::Vector3d x_new = y_ref - y_ref.dot(nf) * nf;
-    if (x_new.norm() < 1e-6) {
-        // 退化：光束几乎平行于法兰 Y，改用法兰 -Z 作为参考
-        const Eigen::Vector3d z_ref = -Eigen::Vector3d::UnitZ();
-        x_new = z_ref - z_ref.dot(nf) * nf;
-        if (x_new.norm() < 1e-6) x_new = Eigen::Vector3d::UnitX();
+    std::vector<double> cand_delta;
+    std::vector<Eigen::Vector3d> cand_vec;
+    for (const auto& g : groups) {
+        for (const auto& f : g.frames) {
+            const Eigen::Matrix3d Rg = f.G.block<3, 3>(0, 0);
+            const Eigen::Vector3d ub = Rg.transpose() * (Z.block<3, 3>(0, 0) * f.u);
+            const Eigen::Vector3d vb = Rg.transpose() * (Z.block<3, 3>(0, 0) * f.v);
+            const Eigen::Vector3d cand[4] = {ub, -ub, vb, -vb};
+            double best_d = 1e300;
+            Eigen::Vector3d best_w = Eigen::Vector3d::Zero();
+            for (int ci = 0; ci < 4; ++ci) {
+                Eigen::Vector3d wp = cand[ci] - cand[ci].dot(nf) * nf;
+                const double nw = wp.norm();
+                if (nw < 1e-9) continue;
+                wp /= nw;
+                const double d = std::acos(clampd(wp.dot(y_ref), -1.0, 1.0)) * kRad2Deg;
+                if (d < best_d) {
+                    best_d = d;
+                    best_w = wp;
+                }
+            }
+            if (best_d < 1e299) {
+                cand_delta.push_back(best_d);
+                cand_vec.push_back(best_w);
+            }
+        }
     }
-    x_new.normalize();
+    Eigen::Vector3d x_new = Eigen::Vector3d::Zero();
+    int zero_cnt = 0;
+    for (size_t i = 0; i < cand_vec.size(); ++i) {
+        if (cand_delta[i] <= params.zero_roll_tol_deg) {
+            x_new += cand_vec[i];
+            ++zero_cnt;
+        }
+    }
+    if (zero_cnt > 0) {
+        x_new -= x_new.dot(nf) * nf;
+        x_new.normalize();
+    } else {
+        x_new = y_ref - y_ref.dot(nf) * nf;
+        if (x_new.norm() < 1e-6) {
+            const Eigen::Vector3d z_ref = -Eigen::Vector3d::UnitZ();
+            x_new = z_ref - z_ref.dot(nf) * nf;
+            if (x_new.norm() < 1e-6) x_new = Eigen::Vector3d::UnitX();
+        }
+        x_new.normalize();
+        const std::string warn = "未找到随动 0° 的平板参考帧（阈值 " +
+                                 fmt(params.zero_roll_tol_deg) + "°），已回退到法兰 -Y 投影。";
+        const std::string warn_en = "No zero-roll panel reference found (tol " +
+                                    fmt(params.zero_roll_tol_deg) +
+                                    " deg); falling back to flange -Y projection.";
+        output.warnings.push_back(warn);
+        output.warnings_en.push_back(warn_en);
+        L("【警告】" + warn);
+    }
     if (x_new.dot(y_ref) < 0.0) x_new = -x_new;
     const Eigen::Vector3d y_new = nf.cross(x_new);
 
@@ -1465,6 +1526,7 @@ std::string WriteResultJson(const std::string& data_dir, const InputParams& para
        << ",\"min_orbit_span_deg\":" << params.min_orbit_span_deg
        << ",\"min_axis_spread_deg\":" << params.min_axis_spread_deg
        << ",\"min_robot_rotation_deg\":" << params.min_robot_rotation_deg
+       << ",\"zero_roll_tol_deg\":" << params.zero_roll_tol_deg
        << ",\"max_median_point_residual_mm\":" << params.max_median_point_residual_mm
        << ",\"max_median_normal_residual_deg\":" << params.max_median_normal_residual_deg
        << ",\"timeout_seconds\":" << params.timeout_seconds

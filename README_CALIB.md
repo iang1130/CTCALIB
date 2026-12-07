@@ -168,6 +168,7 @@ make -j
 | `--min-orbit-span-deg <D>`     | 20                    | 每组 C 臂轨道跨度下限            |
 | `--min-axis-spread-deg <D>`    | 10                    | 各组旋转轴最大夹角下限             |
 | `--min-robot-rotation-deg <D>` | 5                     | 法兰姿态变化下限                |
+| `--zero-roll-tol-deg <D>`      | 5                     | 随动 0° 平板参考帧判定阈值         |
 | `--max-median-point-mm <D>`    | 10                    | 点位残差中位上限                |
 | `--max-median-normal-deg <D>`  | 3                     | 方向残差中位上限                |
 

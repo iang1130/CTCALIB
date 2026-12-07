@@ -51,6 +51,7 @@ struct InputParams {
     double min_orbit_span_deg = 20.0;      // 每组 C 臂轨道角度跨度下限（度）
     double min_axis_spread_deg = 10.0;     // 各组旋转轴之间最大夹角下限（度）
     double min_robot_rotation_deg = 5.0;   // 机器人法兰姿态变化下限（度）
+    double zero_roll_tol_deg = 5.0;        // 零滚转平板参考帧判定阈值（度）
 
     // ---- 结果合理性门限 ----
     double max_median_point_residual_mm = 10.0;    // 点位残差中位数上限

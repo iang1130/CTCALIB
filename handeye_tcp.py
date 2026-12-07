@@ -13,6 +13,9 @@ from scipy.spatial.transform import Rotation as Rot
 OUT = r"C:\CODE\NEWCALIB\build\out"
 RESULT = r"C:\CODE\NEWCALIB\handeye_result.json"
 
+# 零滚转参考帧判定阈值（度）：平板边缘与法兰轴的偏差小于该值时视为随动 0° 状态
+ZERO_ROLL_TOL_DEG = 5.0
+
 def R_abc(a, b, c):
     return Rot.from_euler("ZYX", [a, b, c], degrees=True).as_matrix()
 
@@ -25,11 +28,14 @@ def beam_from_P(P, iso, axis, f, u0, v0, pix):
     R = A / s
     U, S, Vt = np.linalg.svd(R)
     R = U @ Vt
+    u = R[0, :]
+    v = R[1, :]
     n = R[2, :]
     if np.dot(n, iso - C) < 0:
         n = -n
+        v = np.cross(n, u)
     D = C + f * pix * n
-    return C, D, n
+    return C, D, n, u, v
 
 def load():
     groups = {}
@@ -44,15 +50,16 @@ def load():
         K = g["K"]; f = float(K["f"]); u0 = float(K["u0"]); v0 = float(K["v0"]); pix = float(g["pixel_mm"])
         iso = np.array(g["diagnostics"]["gantry"]["isocenter"], float)
         axis = np.array(g["diagnostics"]["gantry"]["axis"], float); axis /= np.linalg.norm(axis)
-        G, D, N, C = [], [], [], []
+        G, D, N, C, U, V = [], [], [], [], [], []
         for k, r in enumerate(rows):
             T = np.eye(4)
             T[:3, :3] = R_abc(float(r["A"]), float(r["B"]), float(r["C"]))
             T[:3, 3] = [float(r["X"]), float(r["Y"]), float(r["Z"])]
             P = np.array(g["frames"][k]["P"], float)
-            c, d, n = beam_from_P(P, iso, axis, f, u0, v0, pix)
-            G.append(T); D.append(d); N.append(n); C.append(c)
+            c, d, n, u, v = beam_from_P(P, iso, axis, f, u0, v0, pix)
+            G.append(T); D.append(d); N.append(n); C.append(c); U.append(u); V.append(v)
         groups[name] = dict(G=np.array(G), D=np.array(D), N=np.array(N), C=np.array(C),
+                            U=np.array(U), V=np.array(V),
                             iso=iso, axis=axis, n=len(rows))
         print("%-44s frames=%d" % (name, len(rows)))
     return groups
@@ -146,16 +153,37 @@ def main():
               % (name, np.median(dtg), np.median(dng), *iso_bg, *ax_bg))
 
     # --- output transforms ---
-    # 工具 +X = 法兰 -Y 在光束法平面上的投影（近似平行于随动关闭时的平板边缘，
-    # 与法兰 Z 约 90°）；工具 Y = nf × X。只依赖 nf，A/B/C 不随所选组变化。
+    # 工具 +X/+Y 由实际平板边缘 u/v 决定；法兰只用于选择 0/90/180/270 象限。
+    # 取“平板边缘最贴近法兰轴”的帧作为随动 0° 参考，平均其 u 方向后作为工具 +X；
+    # 再用法兰 -Y 约束象限，保证 +X 靠近法兰 -Y。
     y_ref = np.array([0.0, -1.0, 0.0])
-    x_new = y_ref - (y_ref @ nf) * nf
-    if np.linalg.norm(x_new) < 1e-6:
-        z_ref = np.array([0.0, 0.0, -1.0])
-        x_new = z_ref - (z_ref @ nf) * nf
-        if np.linalg.norm(x_new) < 1e-9:
-            x_new = np.array([1.0, 0.0, 0.0])
-    x_new = x_new / np.linalg.norm(x_new)
+    cands = []
+    for name, gd in groups.items():
+        for k in range(gd["n"]):
+            Rg = gd["G"][k][:3, :3]
+            ub = Rg.T @ (Z[:3, :3] @ gd["U"][k])
+            vb = Rg.T @ (Z[:3, :3] @ gd["V"][k])
+            best = None
+            for w in (ub, -ub, vb, -vb):
+                wp = w - (w @ nf) * nf
+                nw = np.linalg.norm(wp)
+                if nw < 1e-9:
+                    continue
+                wp = wp / nw
+                d = np.degrees(np.arccos(np.clip(wp @ y_ref, -1.0, 1.0)))
+                if best is None or d < best[0]:
+                    best = (d, wp)
+            if best is not None:
+                cands.append(best)
+    zero = [c for c in cands if c[0] <= ZERO_ROLL_TOL_DEG]
+    if zero:
+        x_new = np.mean([c[1] for c in zero], axis=0)
+        x_new = x_new - (x_new @ nf) * nf
+        x_new = x_new / np.linalg.norm(x_new)
+    else:
+        x_new = y_ref - (y_ref @ nf) * nf
+        x_new = x_new / np.linalg.norm(x_new)
+        print("WARNING: no zero-roll panel frame found (tol %.1f deg); fallback to flange -Y" % ZERO_ROLL_TOL_DEG)
     if x_new @ y_ref < 0:
         x_new = -x_new
     y_new = np.cross(nf, x_new)

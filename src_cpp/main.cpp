@@ -34,6 +34,7 @@ void printUsage() {
         << "  --min-orbit-span-deg <D>        Minimum C-arm orbit span per group, default 20\n"
         << "  --min-axis-spread-deg <D>       Minimum max angle between group axes, default 10\n"
         << "  --min-robot-rotation-deg <D>    Minimum robot flange orientation change, default 5\n"
+        << "  --zero-roll-tol-deg <D>         Zero-roll panel reference threshold, default 5\n"
         << "\n"
         << "Result thresholds:\n"
         << "  --max-median-point-mm <D>       Max median point residual, default 10\n"
@@ -151,6 +152,8 @@ int main(int argc, char* argv[]) {
         else if (key == "--min-axis-spread-deg") ok = parseDouble(value, params.min_axis_spread_deg);
         else if (key == "--min-robot-rotation-deg")
             ok = parseDouble(value, params.min_robot_rotation_deg);
+        else if (key == "--zero-roll-tol-deg")
+            ok = parseDouble(value, params.zero_roll_tol_deg);
         else if (key == "--max-median-point-mm")
             ok = parseDouble(value, params.max_median_point_residual_mm);
         else if (key == "--max-median-normal-deg")
