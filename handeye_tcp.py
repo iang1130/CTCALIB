@@ -146,17 +146,19 @@ def main():
               % (name, np.median(dtg), np.median(dng), *iso_bg, *ax_bg))
 
     # --- output transforms ---
-    # X = T_flange<-beam (origin=detector, z=normal, x=gantry axis in flange frame)
-    a_f = []
-    for name, gd in groups.items():
-        af = gd["G"][0][:3, :3].T @ (Z[:3, :3] @ gd["axis"])
-        a_f.append(af / np.linalg.norm(af))
-    a_f = np.mean(np.array(a_f), axis=0); a_f /= np.linalg.norm(a_f)
-    x = a_f - (a_f @ nf) * nf; x /= np.linalg.norm(x); y = np.cross(nf, x)
-    # 工具 XYZ 轴定义：把光束系绕光束轴(z)再旋转 -90°，
-    # 使输出的 XYZABC 近似为 (-90, 0, -90)
-    x_new = -y
-    y_new = x
+    # 工具 +X = 法兰 -Y 在光束法平面上的投影（近似平行于随动关闭时的平板边缘，
+    # 与法兰 Z 约 90°）；工具 Y = nf × X。只依赖 nf，A/B/C 不随所选组变化。
+    y_ref = np.array([0.0, -1.0, 0.0])
+    x_new = y_ref - (y_ref @ nf) * nf
+    if np.linalg.norm(x_new) < 1e-6:
+        z_ref = np.array([0.0, 0.0, -1.0])
+        x_new = z_ref - (z_ref @ nf) * nf
+        if np.linalg.norm(x_new) < 1e-9:
+            x_new = np.array([1.0, 0.0, 0.0])
+    x_new = x_new / np.linalg.norm(x_new)
+    if x_new @ y_ref < 0:
+        x_new = -x_new
+    y_new = np.cross(nf, x_new)
     X = np.eye(4)
     X[:3, 0] = x_new; X[:3, 1] = y_new; X[:3, 2] = nf; X[:3, 3] = xd
     print("\nX = T_flange<-beam(detector):")

@@ -1225,26 +1225,20 @@ Code Process(const std::string& data_dir, const InputParams& params, Output& out
     }
 
     // ---- 构造工具坐标系 X ----
-    Eigen::Vector3d af_acc = Eigen::Vector3d::Zero();
-    for (const auto& g : groups) {
-        Eigen::Vector3d af = g.frames[0].G.block<3, 3>(0, 0).transpose() *
-                             (Z.block<3, 3>(0, 0) * g.axis);
-        if (af.norm() > 1e-12) af_acc += af.normalized();
+    // 约定：工具 +X 取“法兰 -Y 在光束法平面上的投影”，使其近似平行于随动关闭（roll=0）
+    // 时的平板边缘，并与法兰 Z 轴接近 90°；工具 Y = nf × X。
+    // 该定义只依赖光束方向 nf，不随所选组变化，因此 A/B/C 稳定。
+    const Eigen::Vector3d y_ref = -Eigen::Vector3d::UnitY();
+    Eigen::Vector3d x_new = y_ref - y_ref.dot(nf) * nf;
+    if (x_new.norm() < 1e-6) {
+        // 退化：光束几乎平行于法兰 Y，改用法兰 -Z 作为参考
+        const Eigen::Vector3d z_ref = -Eigen::Vector3d::UnitZ();
+        x_new = z_ref - z_ref.dot(nf) * nf;
+        if (x_new.norm() < 1e-6) x_new = Eigen::Vector3d::UnitX();
     }
-    if (af_acc.norm() < 1e-9) {
-        return fail(Code::ProcessError, "无法确定工具坐标系 X 轴（旋转轴投影退化）。",
-                    "Cannot determine the tool X axis (rotation-axis projection is degenerate).",
-                    "请检查各组旋转轴方向是否合理。",
-                    "Check that the gantry axis in each group's geometry.json is reasonable.");
-    }
-    Eigen::Vector3d af = af_acc.normalized();
-    Eigen::Vector3d xdir = af - af.dot(nf) * nf;
-    if (xdir.norm() < 1e-9) xdir = Eigen::Vector3d::UnitX();
-    xdir.normalize();
-    const Eigen::Vector3d ydir = nf.cross(xdir);
-    // 工具轴约定：绕光束轴再滚转 -90°，使 XYZABC 接近 (-90, 0, -90)
-    const Eigen::Vector3d x_new = -ydir;
-    const Eigen::Vector3d y_new = xdir;
+    x_new.normalize();
+    if (x_new.dot(y_ref) < 0.0) x_new = -x_new;
+    const Eigen::Vector3d y_new = nf.cross(x_new);
 
     Eigen::Matrix4d X_det = Eigen::Matrix4d::Identity();
     X_det.block<3, 1>(0, 0) = x_new;
